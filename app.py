@@ -1,49 +1,35 @@
-
 import os
+import secrets
 from dotenv import load_dotenv
 
 load_dotenv()
 
 from datetime import datetime
 from functools import wraps
-from sqlalchemy import text
 
 import cloudinary
 import cloudinary.uploader
 
-from flask import Flask, render_template, request, redirect, url_for, flash, abort
+from flask import (
+    Flask, render_template, request, redirect,
+    url_for, flash, abort, render_template_string
+)
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import (
     LoginManager, UserMixin, login_user, logout_user,
     login_required, current_user
 )
-from flask_wtf.csrf import CSRFProtect
+from flask_wtf.csrf import CSRFProtect, generate_csrf
 from werkzeug.security import generate_password_hash, check_password_hash
 
 
-# ==========================================
-# APPLICATION CONFIGURATION
-# ==========================================
-
 app = Flask(__name__)
 
-database_url = os.getenv("DATABASE_URL", "sqlite:///spe_unilag.db")
-
-database_url = database_url.replace(
-    "postgres://", "postgresql://", 1
-)
-
-if database_url.startswith("postgresql://") and "+psycopg" not in database_url:
-    database_url = database_url.replace(
-        "postgresql://", "postgresql+psycopg://", 1
-    )
-
 app.config.update(
-    SECRET_KEY=os.getenv(
-        "SECRET_KEY",
-        "local-development-only-change-me"
-    ),
-    SQLALCHEMY_DATABASE_URI=database_url,
+    SECRET_KEY=os.getenv("SECRET_KEY", "local-development-only-change-me"),
+    SQLALCHEMY_DATABASE_URI=os.getenv(
+        "DATABASE_URL", "sqlite:///spe_unilag.db"
+    ).replace("postgres://", "postgresql://", 1),
     SQLALCHEMY_TRACK_MODIFICATIONS=False,
     SQLALCHEMY_ENGINE_OPTIONS={
         "pool_pre_ping": True,
@@ -58,11 +44,18 @@ app.config.update(
     ),
 )
 
+# Railway PostgreSQL configuration
+if (
+    app.config["SQLALCHEMY_DATABASE_URI"].startswith("postgresql://")
+    and "+psycopg" not in app.config["SQLALCHEMY_DATABASE_URI"]
+):
+    app.config["SQLALCHEMY_DATABASE_URI"] = (
+        app.config["SQLALCHEMY_DATABASE_URI"].replace(
+            "postgresql://", "postgresql+psycopg://", 1
+        )
+    )
 
-# ==========================================
-# CLOUDINARY CONFIGURATION
-# ==========================================
-
+# Cloudinary configuration
 cloudinary.config(
     cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME"),
     api_key=os.getenv("CLOUDINARY_API_KEY"),
@@ -70,13 +63,7 @@ cloudinary.config(
     secure=True,
 )
 
-
-# ==========================================
-# FLASK EXTENSIONS
-# ==========================================
-
 db = SQLAlchemy(app)
-
 csrf = CSRFProtect(app)
 
 login_manager = LoginManager(app)
@@ -84,18 +71,15 @@ login_manager.login_view = "login"
 login_manager.login_message_category = "info"
 
 
-# ==========================================
+# =========================================================
 # DATABASE MODELS
-# ==========================================
+# =========================================================
 
 class User(UserMixin, db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(100), nullable=False)
     email = db.Column(
-        db.String(150),
-        unique=True,
-        nullable=False,
-        index=True
+        db.String(150), unique=True, nullable=False, index=True
     )
     password_hash = db.Column(db.String(255), nullable=False)
     is_admin = db.Column(db.Boolean, default=False, nullable=False)
@@ -116,10 +100,7 @@ class User(UserMixin, db.Model):
 class SiteSetting(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     key = db.Column(
-        db.String(100),
-        unique=True,
-        nullable=False,
-        index=True
+        db.String(100), unique=True, nullable=False, index=True
     )
     value = db.Column(db.Text, default="")
 
@@ -161,9 +142,9 @@ class Publication(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
-# ==========================================
-# USER AUTHENTICATION
-# ==========================================
+# =========================================================
+# LOGIN AND ADMIN AUTHENTICATION
+# =========================================================
 
 @login_manager.user_loader
 def load_user(user_id):
@@ -176,17 +157,17 @@ def admin_required(fn):
     def wrapped(*args, **kwargs):
         if not current_user.is_admin:
             abort(403)
-
         return fn(*args, **kwargs)
 
     return wrapped
 
 
-# ==========================================
-# CLOUDINARY MEDIA UPLOAD
-# ==========================================
+# =========================================================
+# CLOUDINARY UPLOAD FUNCTION
+# =========================================================
 
 def upload_media(file, resource_type="image", folder="spe-unilag"):
+    """Upload files to Cloudinary."""
 
     if not file or not file.filename:
         return ""
@@ -197,7 +178,8 @@ def upload_media(file, resource_type="image", folder="spe-unilag"):
         os.getenv("CLOUDINARY_API_SECRET")
     ]):
         raise ValueError(
-            "Cloudinary is not configured. Add the three Cloudinary environment variables first."
+            "Cloudinary is not configured. Add the three Cloudinary "
+            "environment variables first."
         )
 
     allowed = (
@@ -208,8 +190,7 @@ def upload_media(file, resource_type="image", folder="spe-unilag"):
 
     ext = (
         file.filename.rsplit(".", 1)[-1].lower()
-        if "." in file.filename
-        else ""
+        if "." in file.filename else ""
     )
 
     if ext not in allowed:
@@ -229,9 +210,9 @@ def upload_media(file, resource_type="image", folder="spe-unilag"):
     return result.get("secure_url", "")
 
 
-# ==========================================
+# =========================================================
 # WEBSITE SETTINGS
-# ==========================================
+# =========================================================
 
 def get_setting(key, default=""):
     row = SiteSetting.query.filter_by(key=key).first()
@@ -268,7 +249,6 @@ DEFAULT_SETTINGS = {
         "A community of curious minds, emerging professionals "
         "and future energy leaders shaping what comes next."
     ),
-
     "hero_image_url": "",
 
     "welcome_title": "More than a chapter. A launchpad.",
@@ -334,41 +314,9 @@ def inject_globals():
     }
 
 
-# ==========================================
-# DATABASE HEALTH CHECK
-# ==========================================
-
-@app.route("/database-check")
-def database_check():
-
-    try:
-        db.session.execute(text("SELECT 1"))
-
-        return {
-            "status": "success",
-            "message": "Railway PostgreSQL connected successfully!"
-        }, 200
-
-    except Exception:
-
-        db.session.rollback()
-
-        app.logger.exception(
-            "Database connection test failed"
-        )
-
-        return {
-            "status": "error",
-            "message": (
-                "Database connection failed. "
-                "Check Vercel environment variables and logs."
-            )
-        }, 500
-
-
-# ==========================================
+# =========================================================
 # PUBLIC WEBSITE ROUTES
-# ==========================================
+# =========================================================
 
 @app.route("/")
 def index():
@@ -461,9 +409,9 @@ def contact():
     return render_template("contact.html")
 
 
-# ==========================================
-# REGISTRATION AND LOGIN
-# ==========================================
+# =========================================================
+# MEMBER REGISTRATION AND LOGIN
+# =========================================================
 
 @app.route("/register", methods=["GET", "POST"])
 def register():
@@ -477,7 +425,8 @@ def register():
         if not name or not email or len(password) < 8:
 
             flash(
-                "Enter your name and email, and use a password of at least 8 characters.",
+                "Enter your name and email, and use a password "
+                "of at least 8 characters.",
                 "error"
             )
 
@@ -514,16 +463,12 @@ def login():
     if request.method == "POST":
 
         user = User.query.filter_by(
-            email=request.form.get(
-                "email", ""
-            ).lower().strip()
+            email=request.form.get("email", "").lower().strip()
         ).first()
 
         if (
             user
-            and user.check_password(
-                request.form.get("password", "")
-            )
+            and user.check_password(request.form.get("password", ""))
             and user.is_active_account
         ):
 
@@ -535,12 +480,148 @@ def login():
                 else url_for("index")
             )
 
-        flash(
-            "Email or password is incorrect.",
-            "error"
-        )
+        flash("Email or password is incorrect.", "error")
 
     return render_template("auth.html", mode="login")
+
+
+# =========================================================
+# TEMPORARY ADMIN PASSWORD RESET ROUTE
+# REMOVE THIS ROUTE AFTER SUCCESSFUL PASSWORD RESET
+# =========================================================
+
+@app.route("/reset-first-admin-password", methods=["GET", "POST"])
+def reset_first_admin_password():
+
+    reset_token = os.getenv("ADMIN_RESET_TOKEN")
+
+    # The route will not work unless the token exists in Vercel.
+    if not reset_token:
+        abort(404)
+
+    if request.method == "POST":
+
+        supplied_token = request.form.get("token", "")
+
+        if not secrets.compare_digest(supplied_token, reset_token):
+            abort(403)
+
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+
+        if len(password) < 12:
+            return "Password must be at least 12 characters.", 400
+
+        user = User.query.filter_by(
+            email=email,
+            is_admin=True
+        ).first()
+
+        if user is None:
+            abort(404)
+
+        try:
+
+            # Generate the password hash using the deployed app's
+            # own Werkzeug installation.
+            user.set_password(password)
+
+            db.session.commit()
+
+            return (
+                "Administrator password updated successfully. "
+                "You can now sign in. Remove this temporary route "
+                "and ADMIN_RESET_TOKEN immediately."
+            )
+
+        except Exception:
+
+            db.session.rollback()
+
+            app.logger.exception(
+                "Temporary administrator password reset failed"
+            )
+
+            return (
+                "Password reset failed. "
+                "Check the Vercel runtime logs."
+            ), 500
+
+    return render_template_string(
+        """
+        <!doctype html>
+        <html lang="en">
+        <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Reset administrator password</title>
+        </head>
+
+        <body style="
+            font-family: Arial, sans-serif;
+            max-width: 440px;
+            margin: 50px auto;
+            padding: 20px;
+        ">
+
+            <h2>Reset SPE UNILAG administrator password</h2>
+
+            <form method="post">
+
+                <input
+                    type="hidden"
+                    name="csrf_token"
+                    value="{{ csrf_token }}"
+                >
+
+                <p>
+                    <label>
+                        Setup token<br>
+                        <input
+                            type="password"
+                            name="token"
+                            required
+                            style="width:100%;padding:10px"
+                        >
+                    </label>
+                </p>
+
+                <p>
+                    <label>
+                        Administrator email<br>
+                        <input
+                            type="email"
+                            name="email"
+                            required
+                            style="width:100%;padding:10px"
+                        >
+                    </label>
+                </p>
+
+                <p>
+                    <label>
+                        New password (at least 12 characters)<br>
+                        <input
+                            type="password"
+                            name="password"
+                            minlength="12"
+                            required
+                            style="width:100%;padding:10px"
+                        >
+                    </label>
+                </p>
+
+                <button type="submit" style="padding:10px 16px">
+                    Update password
+                </button>
+
+            </form>
+
+        </body>
+        </html>
+        """,
+        csrf_token=generate_csrf()
+    )
 
 
 @app.route("/logout", methods=["POST"])
@@ -554,9 +635,9 @@ def logout():
     return redirect(url_for("index"))
 
 
-# ==========================================
+# =========================================================
 # ADMIN DASHBOARD
-# ==========================================
+# =========================================================
 
 @app.route("/admin")
 @admin_required
@@ -572,9 +653,9 @@ def admin_dashboard():
     )
 
 
-# ==========================================
-# ADMIN WEBSITE EDITOR
-# ==========================================
+# =========================================================
+# ADMIN WEBSITE SETTINGS
+# =========================================================
 
 @app.route("/admin/website", methods=["GET", "POST"])
 @admin_required
@@ -583,37 +664,18 @@ def admin_website():
     if request.method == "POST":
 
         fields = [
-            "site_name",
-            "tagline",
-            "primary_color",
-            "accent_color",
-            "hero_title",
-            "hero_subtitle",
-            "welcome_title",
-            "welcome_text",
-            "about_history",
-            "mission",
-            "vision",
-            "contact_email",
-            "contact_phone",
-            "contact_address",
-            "instagram_url",
-            "linkedin_url",
-            "x_url",
-            "footer_text",
-            "stat_one_value",
-            "stat_one_label",
-            "stat_two_value",
-            "stat_two_label",
-            "stat_three_value",
-            "stat_three_label"
+            "site_name", "tagline", "primary_color", "accent_color",
+            "hero_title", "hero_subtitle", "welcome_title",
+            "welcome_text", "about_history", "mission", "vision",
+            "contact_email", "contact_phone", "contact_address",
+            "instagram_url", "linkedin_url", "x_url", "footer_text",
+            "stat_one_value", "stat_one_label",
+            "stat_two_value", "stat_two_label",
+            "stat_three_value", "stat_three_label"
         ]
 
         for key in fields:
-            set_setting(
-                key,
-                request.form.get(key, "").strip()
-            )
+            set_setting(key, request.form.get(key, "").strip())
 
         try:
 
@@ -635,7 +697,8 @@ def admin_website():
             db.session.commit()
 
             flash(
-                "Website settings saved. Your public website now uses the updated content.",
+                "Website settings saved. Your public website now "
+                "uses the updated content.",
                 "success"
             )
 
@@ -650,12 +713,11 @@ def admin_website():
 
             db.session.rollback()
 
-            app.logger.exception(
-                "Website settings upload failed"
-            )
+            app.logger.exception("Website settings upload failed")
 
             flash(
-                "We couldn't save the settings. Check your Cloudinary configuration and try again.",
+                "We couldn't save the settings. Check your "
+                "Cloudinary configuration and try again.",
                 "error"
             )
 
@@ -670,9 +732,9 @@ def admin_website():
     )
 
 
-# ==========================================
-# ADMIN PROFILE AND PASSWORD
-# ==========================================
+# =========================================================
+# ADMIN ACCOUNT SETTINGS
+# =========================================================
 
 @app.route("/admin/settings", methods=["GET", "POST"])
 @admin_required
@@ -689,20 +751,14 @@ def admin_settings():
 
             if not name or not email:
 
-                flash(
-                    "Name and email are required.",
-                    "error"
-                )
+                flash("Name and email are required.", "error")
 
             elif User.query.filter(
                 User.email == email,
                 User.id != current_user.id
             ).first():
 
-                flash(
-                    "That email address is already in use.",
-                    "error"
-                )
+                flash("That email address is already in use.", "error")
 
             else:
 
@@ -722,10 +778,7 @@ def admin_settings():
 
             if not current_user.check_password(old):
 
-                flash(
-                    "Your current password is incorrect.",
-                    "error"
-                )
+                flash("Your current password is incorrect.", "error")
 
             elif len(new) < 12:
 
@@ -736,29 +789,24 @@ def admin_settings():
 
             elif new != request.form.get("confirm_password", ""):
 
-                flash(
-                    "The new passwords do not match.",
-                    "error"
-                )
+                flash("The new passwords do not match.", "error")
 
             else:
 
                 current_user.set_password(new)
+
                 db.session.commit()
 
-                flash(
-                    "Password changed successfully.",
-                    "success"
-                )
+                flash("Password changed successfully.", "success")
 
                 return redirect(url_for("admin_settings"))
 
     return render_template("admin/settings.html")
 
 
-# ==========================================
+# =========================================================
 # ADMINISTRATOR MANAGEMENT
-# ==========================================
+# =========================================================
 
 @app.route("/admin/administrators", methods=["GET", "POST"])
 @admin_required
@@ -766,18 +814,15 @@ def admin_administrators():
 
     if request.method == "POST":
 
-        email = request.form.get(
-            "email", ""
-        ).lower().strip()
+        email = request.form.get("email", "").lower().strip()
 
-        member = User.query.filter_by(
-            email=email
-        ).first()
+        member = User.query.filter_by(email=email).first()
 
         if not member:
 
             flash(
-                "No registered account has that email. Ask them to register first.",
+                "No registered account has that email. "
+                "Ask them to register first.",
                 "error"
             )
 
@@ -791,6 +836,7 @@ def admin_administrators():
         else:
 
             member.is_admin = True
+
             db.session.commit()
 
             flash(
@@ -834,19 +880,17 @@ def deactivate_administrator(user_id):
     else:
 
         target.is_admin = False
+
         db.session.commit()
 
-        flash(
-            "Administrator access removed.",
-            "success"
-        )
+        flash("Administrator access removed.", "success")
 
     return redirect(url_for("admin_administrators"))
 
 
-# ==========================================
-# BLOG MANAGEMENT
-# ==========================================
+# =========================================================
+# BLOG POST MANAGEMENT
+# =========================================================
 
 def save_post(item=None):
 
@@ -856,21 +900,16 @@ def save_post(item=None):
     item.category = request.form.get(
         "category", "Chapter News"
     ).strip()
-
     item.excerpt = request.form.get("excerpt", "").strip()
     item.body = request.form.get("body", "").strip()
 
-    image = upload_media(
-        request.files.get("image")
-    )
+    image = upload_media(request.files.get("image"))
 
     if image:
         item.image = image
 
     if not item.title or not item.body:
-        raise ValueError(
-            "Article title and content are required."
-        )
+        raise ValueError("Article title and content are required.")
 
     if item.id is None:
         db.session.add(item)
@@ -899,6 +938,7 @@ def admin_posts():
         except Exception:
 
             db.session.rollback()
+
             app.logger.exception("Post save failed")
 
             flash(
@@ -914,10 +954,7 @@ def admin_posts():
     )
 
 
-@app.route(
-    "/admin/posts/<int:item_id>/edit",
-    methods=["GET", "POST"]
-)
+@app.route("/admin/posts/<int:item_id>/edit", methods=["GET", "POST"])
 @admin_required
 def edit_post(item_id):
 
@@ -940,12 +977,10 @@ def edit_post(item_id):
         except Exception:
 
             db.session.rollback()
+
             app.logger.exception("Post update failed")
 
-            flash(
-                "Could not update article.",
-                "error"
-            )
+            flash("Could not update article.", "error")
 
     return render_template(
         "admin/edit_item.html",
@@ -954,17 +989,11 @@ def edit_post(item_id):
     )
 
 
-@app.route(
-    "/admin/posts/<int:item_id>/delete",
-    methods=["POST"]
-)
+@app.route("/admin/posts/<int:item_id>/delete", methods=["POST"])
 @admin_required
 def delete_post(item_id):
 
-    db.session.delete(
-        Post.query.get_or_404(item_id)
-    )
-
+    db.session.delete(Post.query.get_or_404(item_id))
     db.session.commit()
 
     flash("Article deleted.", "success")
@@ -972,31 +1001,20 @@ def delete_post(item_id):
     return redirect(url_for("admin_posts"))
 
 
-# ==========================================
-# EVENTS MANAGEMENT
-# ==========================================
+# =========================================================
+# EVENT MANAGEMENT
+# =========================================================
 
 def save_event(item=None):
 
     item = item or Event()
 
     item.title = request.form.get("title", "").strip()
+    item.event_date = request.form.get("event_date", "").strip()
+    item.location = request.form.get("location", "").strip()
+    item.description = request.form.get("description", "").strip()
 
-    item.event_date = request.form.get(
-        "event_date", ""
-    ).strip()
-
-    item.location = request.form.get(
-        "location", ""
-    ).strip()
-
-    item.description = request.form.get(
-        "description", ""
-    ).strip()
-
-    image = upload_media(
-        request.files.get("image")
-    )
+    image = upload_media(request.files.get("image"))
 
     if image:
         item.image = image
@@ -1031,22 +1049,18 @@ def admin_events():
         except Exception:
 
             db.session.rollback()
+
             app.logger.exception("Event save failed")
 
             flash("Could not save event.", "error")
 
     return render_template(
         "admin/events.html",
-        items=Event.query.order_by(
-            Event.id.desc()
-        ).all()
+        items=Event.query.order_by(Event.id.desc()).all()
     )
 
 
-@app.route(
-    "/admin/events/<int:item_id>/edit",
-    methods=["GET", "POST"]
-)
+@app.route("/admin/events/<int:item_id>/edit", methods=["GET", "POST"])
 @admin_required
 def edit_event(item_id):
 
@@ -1069,6 +1083,7 @@ def edit_event(item_id):
         except Exception:
 
             db.session.rollback()
+
             app.logger.exception("Event update failed")
 
             flash("Could not update event.", "error")
@@ -1080,17 +1095,11 @@ def edit_event(item_id):
     )
 
 
-@app.route(
-    "/admin/events/<int:item_id>/delete",
-    methods=["POST"]
-)
+@app.route("/admin/events/<int:item_id>/delete", methods=["POST"])
 @admin_required
 def delete_event(item_id):
 
-    db.session.delete(
-        Event.query.get_or_404(item_id)
-    )
-
+    db.session.delete(Event.query.get_or_404(item_id))
     db.session.commit()
 
     flash("Event deleted.", "success")
@@ -1098,9 +1107,9 @@ def delete_event(item_id):
     return redirect(url_for("admin_events"))
 
 
-# ==========================================
+# =========================================================
 # EXECUTIVE MANAGEMENT
-# ==========================================
+# =========================================================
 
 def save_executive(item=None):
 
@@ -1110,17 +1119,13 @@ def save_executive(item=None):
     item.role = request.form.get("role", "").strip()
     item.bio = request.form.get("bio", "").strip()
 
-    image = upload_media(
-        request.files.get("image")
-    )
+    image = upload_media(request.files.get("image"))
 
     if image:
         item.image = image
 
     if not item.name or not item.role:
-        raise ValueError(
-            "Executive name and role are required."
-        )
+        raise ValueError("Executive name and role are required.")
 
     if item.id is None:
         db.session.add(item)
@@ -1138,10 +1143,7 @@ def admin_executives():
 
             save_executive()
 
-            flash(
-                "Executive profile saved.",
-                "success"
-            )
+            flash("Executive profile saved.", "success")
 
             return redirect(url_for("admin_executives"))
 
@@ -1152,18 +1154,14 @@ def admin_executives():
         except Exception:
 
             db.session.rollback()
+
             app.logger.exception("Executive save failed")
 
-            flash(
-                "Could not save profile.",
-                "error"
-            )
+            flash("Could not save profile.", "error")
 
     return render_template(
         "admin/executives.html",
-        items=Executive.query.order_by(
-            Executive.id.asc()
-        ).all()
+        items=Executive.query.order_by(Executive.id.asc()).all()
     )
 
 
@@ -1182,10 +1180,7 @@ def edit_executive(item_id):
 
             save_executive(item)
 
-            flash(
-                "Executive profile updated.",
-                "success"
-            )
+            flash("Executive profile updated.", "success")
 
             return redirect(url_for("admin_executives"))
 
@@ -1196,12 +1191,10 @@ def edit_executive(item_id):
         except Exception:
 
             db.session.rollback()
+
             app.logger.exception("Executive update failed")
 
-            flash(
-                "Could not update profile.",
-                "error"
-            )
+            flash("Could not update profile.", "error")
 
     return render_template(
         "admin/edit_item.html",
@@ -1217,23 +1210,17 @@ def edit_executive(item_id):
 @admin_required
 def delete_executive(item_id):
 
-    db.session.delete(
-        Executive.query.get_or_404(item_id)
-    )
-
+    db.session.delete(Executive.query.get_or_404(item_id))
     db.session.commit()
 
-    flash(
-        "Executive profile deleted.",
-        "success"
-    )
+    flash("Executive profile deleted.", "success")
 
     return redirect(url_for("admin_executives"))
 
 
-# ==========================================
-# PUBLICATIONS MANAGEMENT
-# ==========================================
+# =========================================================
+# PUBLICATION MANAGEMENT
+# =========================================================
 
 @app.route("/admin/publications", methods=["GET", "POST"])
 @admin_required
@@ -1244,21 +1231,12 @@ def admin_publications():
         try:
 
             item = Publication(
-                title=request.form.get(
-                    "title", ""
-                ).strip(),
-
-                authors=request.form.get(
-                    "authors", ""
-                ).strip(),
-
+                title=request.form.get("title", "").strip(),
+                authors=request.form.get("authors", "").strip(),
                 category=request.form.get(
                     "category", "Research"
                 ).strip(),
-
-                summary=request.form.get(
-                    "summary", ""
-                ).strip()
+                summary=request.form.get("summary", "").strip()
             )
 
             item.file_url = upload_media(
@@ -1268,17 +1246,12 @@ def admin_publications():
             )
 
             if not item.title:
-                raise ValueError(
-                    "Publication title is required."
-                )
+                raise ValueError("Publication title is required.")
 
             db.session.add(item)
             db.session.commit()
 
-            flash(
-                "Publication added.",
-                "success"
-            )
+            flash("Publication added.", "success")
 
             return redirect(url_for("admin_publications"))
 
@@ -1289,6 +1262,7 @@ def admin_publications():
         except Exception:
 
             db.session.rollback()
+
             app.logger.exception("Publication upload failed")
 
             flash(
@@ -1317,21 +1291,12 @@ def edit_publication(item_id):
 
         try:
 
-            item.title = request.form.get(
-                "title", ""
-            ).strip()
-
-            item.authors = request.form.get(
-                "authors", ""
-            ).strip()
-
+            item.title = request.form.get("title", "").strip()
+            item.authors = request.form.get("authors", "").strip()
             item.category = request.form.get(
                 "category", "Research"
             ).strip()
-
-            item.summary = request.form.get(
-                "summary", ""
-            ).strip()
+            item.summary = request.form.get("summary", "").strip()
 
             url = upload_media(
                 request.files.get("document"),
@@ -1343,16 +1308,11 @@ def edit_publication(item_id):
                 item.file_url = url
 
             if not item.title:
-                raise ValueError(
-                    "Publication title is required."
-                )
+                raise ValueError("Publication title is required.")
 
             db.session.commit()
 
-            flash(
-                "Publication updated.",
-                "success"
-            )
+            flash("Publication updated.", "success")
 
             return redirect(url_for("admin_publications"))
 
@@ -1363,12 +1323,10 @@ def edit_publication(item_id):
         except Exception:
 
             db.session.rollback()
+
             app.logger.exception("Publication update failed")
 
-            flash(
-                "Could not update publication.",
-                "error"
-            )
+            flash("Could not update publication.", "error")
 
     return render_template(
         "admin/edit_item.html",
@@ -1384,23 +1342,17 @@ def edit_publication(item_id):
 @admin_required
 def delete_publication(item_id):
 
-    db.session.delete(
-        Publication.query.get_or_404(item_id)
-    )
-
+    db.session.delete(Publication.query.get_or_404(item_id))
     db.session.commit()
 
-    flash(
-        "Publication deleted.",
-        "success"
-    )
+    flash("Publication deleted.", "success")
 
     return redirect(url_for("admin_publications"))
 
 
-# ==========================================
-# ERROR HANDLING
-# ==========================================
+# =========================================================
+# ERROR HANDLERS
+# =========================================================
 
 @app.errorhandler(403)
 def forbidden(_):
@@ -1412,9 +1364,9 @@ def forbidden(_):
     ), 403
 
 
-# ==========================================
+# =========================================================
 # DATABASE INITIALIZATION
-# ==========================================
+# =========================================================
 
 with app.app_context():
 
@@ -1425,14 +1377,14 @@ with app.app_context():
     except Exception:
 
         app.logger.exception(
-            "Database initialization failed. "
-            "Check DATABASE_URL and Railway network access."
+            "Database initialization failed; check DATABASE_URL "
+            "and Railway network access."
         )
 
 
-# ==========================================
-# LOCAL DEVELOPMENT
-# ==========================================
+# =========================================================
+# RUN APPLICATION
+# =========================================================
 
 if __name__ == "__main__":
 
